@@ -624,44 +624,93 @@ class _SalesScreenState extends State<SalesScreen> {
                                               ),
                                             ),
                                           ),
-                                        if ((_profileController.hasPermission('edit_sales') || _profileController.hasPermission('delete_sales')) && sale.debt == 0.0 && sale.products.isNotEmpty && sale.payment != 0.0)
-
-                                          PopupMenuButton(
-                                            child: Icon(
-                                              Icons.more_vert,
-                                              color: Preferences.getTheme() ? primaryLightColor : primaryColor,
-                                              size: 24,
-                                            ),
-                                            onSelected: (value) {
-                                              if (value == 'Delete') {
-                                                _saleController.deleteSale(sale);
-                                              } else if (value ==
-                                                  'Edit') {
-                                                editInvoice(sale, client,
-                                                    context, time);
-                                              }
-                                            },
-                                            itemBuilder: (BuildContext context) =>
-                                            <PopupMenuEntry<String>>[
-                                              if (_profileController.hasPermission('delete_sales'))
-                                                PopupMenuItem<String>(
-                                                  value: 'Delete',
-                                                  child: Text(
-                                                    'delete'.tr,
-                                                    style: bodyText(redColor),
+                                        Builder(
+                                          builder: (context) {
+                                            final canEditDelete = (_profileController.hasPermission('edit_sales') ||
+                                                    _profileController.hasPermission('delete_sales')) &&
+                                                sale.debt == 0.0 &&
+                                                sale.products.isNotEmpty &&
+                                                sale.payment != 0.0;
+                                            final canDeliveryNote = sale.products.isNotEmpty;
+                                            final canSms = _canSendSaleReceiptSms &&
+                                                sale.products.isNotEmpty;
+                                            if (!canEditDelete && !canDeliveryNote && !canSms) {
+                                              return const SizedBox.shrink();
+                                            }
+                                            return PopupMenuButton<String>(
+                                              child: Icon(
+                                                Icons.more_vert,
+                                                color: Preferences.getTheme()
+                                                    ? primaryLightColor
+                                                    : primaryColor,
+                                                size: 24,
+                                              ),
+                                              onSelected: (value) {
+                                                if (value == 'Delete') {
+                                                  _saleController.deleteSale(sale);
+                                                } else if (value == 'Edit') {
+                                                  editInvoice(sale, client, context, time);
+                                                } else if (value == 'DeliveryNote') {
+                                                  printDeliveryNote(sale, client);
+                                                } else if (value == 'SaleReceiptSms') {
+                                                  sendSaleReceiptSms(sale, client);
+                                                }
+                                              },
+                                              itemBuilder: (BuildContext context) =>
+                                                  <PopupMenuEntry<String>>[
+                                                if (canEditDelete &&
+                                                    _profileController.hasPermission('edit_sales'))
+                                                  PopupMenuItem<String>(
+                                                    value: 'Edit',
+                                                    child: Text(
+                                                      'edit'.tr,
+                                                      style: bodyText(
+                                                        Theme.of(context)
+                                                            .textTheme
+                                                            .bodyLarge
+                                                            ?.color,
+                                                      ),
+                                                    ),
                                                   ),
-                                                ),
-                                              if (_profileController.hasPermission('edit_sales'))
-                                                PopupMenuItem<String>(
-                                                  value: 'Edit',
-                                                  child: Text(
-                                                    'edit'.tr,
-                                                    style: bodyText(redColor),
+                                                if (canEditDelete &&
+                                                    _profileController.hasPermission('delete_sales'))
+                                                  PopupMenuItem<String>(
+                                                    value: 'Delete',
+                                                    child: Text(
+                                                      'delete'.tr,
+                                                      style: bodyText(redColor),
+                                                    ),
                                                   ),
-                                                )
-                                            ],
-                                          )
-                                        ,
+                                                if (canDeliveryNote)
+                                                  PopupMenuItem<String>(
+                                                    value: 'DeliveryNote',
+                                                    child: Text(
+                                                      'delivery_note'.tr,
+                                                      style: bodyText(
+                                                        Theme.of(context)
+                                                            .textTheme
+                                                            .bodyLarge
+                                                            ?.color,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                if (canSms)
+                                                  PopupMenuItem<String>(
+                                                    value: 'SaleReceiptSms',
+                                                    child: Text(
+                                                      'sms_send_sale_receipt'.tr,
+                                                      style: bodyText(
+                                                        Theme.of(context)
+                                                            .textTheme
+                                                            .bodyLarge
+                                                            ?.color,
+                                                      ),
+                                                    ),
+                                                  ),
+                                              ],
+                                            );
+                                          },
+                                        ),
                                       ],
                                     ),
                                     const SizedBox(height: 8),
@@ -820,27 +869,6 @@ class _SalesScreenState extends State<SalesScreen> {
                                               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                             ),
                                           ),
-                                          ElevatedButton.icon(
-                                            onPressed: () {
-                                              printDeliveryNote(sale, client);
-                                            },
-                                            icon: const Icon(Icons.local_shipping_outlined, size: 18),
-                                            label: Text('delivery_note'.tr),
-                                            style: ElevatedButton.styleFrom(
-                                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                            ),
-                                          ),
-                                          if (_canSendSaleReceiptSms)
-                                            ElevatedButton.icon(
-                                              onPressed: () {
-                                                sendSaleReceiptSms(sale, client);
-                                              },
-                                              icon: const Icon(Icons.sms_outlined, size: 18),
-                                              label: Text('sms_send_sale_receipt'.tr),
-                                              style: ElevatedButton.styleFrom(
-                                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                              ),
-                                            ),
                                         ],
                                         ),
                                       ),
