@@ -972,6 +972,12 @@ function createSmsHandlers({
       role === "owner" ||
       role === "manager" ||
       (smsType === "invoice" && (perms.includes("share_invoices") || perms.includes("print_invoices"))) ||
+      (smsType === "sale_receipt" &&
+        (perms.includes("make_sales") ||
+          perms.includes("view_sales") ||
+          perms.includes("view_sales_own") ||
+          perms.includes("share_invoices") ||
+          perms.includes("print_invoices"))) ||
       (smsType === "purchase_list" && perms.includes("buy_products")) ||
       (smsType === "purchase_receipt" &&
         (perms.includes("buy_products") || perms.includes("view_purchases"))) ||
@@ -1119,6 +1125,34 @@ function createSmsHandlers({
         }
       }
     }
+    if (smsType === "sale_receipt" && referenceId) {
+      const saleId = String(referenceId).trim();
+      if (saleId && !saleId.includes("/")) {
+        const saleSnap = await firestore
+          .collection("sales")
+          .doc(businessId)
+          .collection("userSales")
+          .doc(saleId)
+          .get();
+        if (saleSnap.exists) {
+          const sale = saleSnap.data() || {};
+          const storedLines = normalizeLines(sale.products);
+          if (storedLines.length > 0) {
+            itemLines = storedLines;
+          }
+          if (Number.isFinite(Number(sale.price))) {
+            invoiceAmount = Number(sale.price);
+          }
+          if (Number.isFinite(Number(sale.payment))) {
+            receiptPayment = Number(sale.payment);
+          }
+          if (Number.isFinite(Number(sale.debt))) {
+            receiptDebt = Number(sale.debt);
+          }
+          destName = destName || sale.clientname || sale.clientName || "";
+        }
+      }
+    }
     let text = String(message || "").trim();
     if (!text) {
       if (smsType === "invoice") {
@@ -1128,6 +1162,17 @@ function createSmsHandlers({
           currency,
           businessName,
           lines: itemLines,
+          lang: messageLang,
+        });
+      } else if (smsType === "sale_receipt") {
+        text = smsHelpers.buildSaleReceiptSms({
+          clientName: destName,
+          amount: invoiceAmount,
+          currency,
+          businessName,
+          lines: itemLines,
+          payment: receiptPayment,
+          debt: receiptDebt,
           lang: messageLang,
         });
       } else if (smsType === "purchase_list") {

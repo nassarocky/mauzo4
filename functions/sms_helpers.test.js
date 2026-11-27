@@ -19,6 +19,7 @@ const {
   isLowStockProduct,
   buildLowStockAlertSms,
   buildInvoiceSms,
+  buildSaleReceiptSms,
   buildPurchaseListSms,
   buildPurchaseReceiptSms,
   applyAdvertisementTemplate,
@@ -102,6 +103,51 @@ test("buildInvoiceSms puts currency first and includes item prices", () => {
   assert.ok(multi.includes("Sugar x2 TZS 1500 (TZS 3000)"));
   assert.ok(multi.includes("Rice x1 TZS 1500"));
   assert.ok(multi.includes("Total TZS 4500"));
+});
+
+test("buildSaleReceiptSms puts currency first and includes remaining debt", () => {
+  const paid = buildSaleReceiptSms({
+    clientName: "Asha",
+    amount: 4500,
+    currency: "TZS",
+    businessName: "Duka",
+    lines: [
+      { name: "Sugar", qty: 2, price: 1500 },
+      { name: "Rice", qty: 1, price: 1500 },
+    ],
+    lang: "en",
+  });
+  assert.ok(paid.includes("Sale receipt from Duka for Asha"));
+  assert.ok(paid.includes("Sugar x2 TZS 1500 (TZS 3000)"));
+  assert.ok(paid.includes("Total TZS 4500"));
+  assert.ok(!paid.includes("@"));
+
+  const credit = buildSaleReceiptSms({
+    clientName: "Asha",
+    amount: 4500,
+    currency: "TZS",
+    businessName: "Duka",
+    lines: [{ name: "Sugar", qty: 2, price: 1500 }],
+    payment: 2000,
+    debt: 2500,
+    lang: "en",
+  });
+  assert.ok(credit.includes("Paid TZS 2000"));
+  assert.ok(credit.includes("Remaining TZS 2500"));
+
+  const sw = buildSaleReceiptSms({
+    clientName: "Asha",
+    amount: 4500,
+    currency: "TZS",
+    businessName: "Duka",
+    lines: [{ name: "Sugar", qty: 2, price: 1500 }],
+    payment: 2000,
+    debt: 2500,
+    lang: "sw",
+  });
+  assert.ok(sw.includes("Risiti ya mauzo"));
+  assert.ok(sw.includes("Imelipwa TZS 2000"));
+  assert.ok(sw.includes("Deni TZS 2500"));
 });
 
 test("buildPurchaseListSms includes every selected name and quantity", () => {

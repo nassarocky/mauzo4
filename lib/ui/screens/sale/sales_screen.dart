@@ -32,7 +32,11 @@ import 'package:path_provider/path_provider.dart';
 import '../../widgets/printer_selection_dialog.dart';
 import '../../../services/thermal_printer_service.dart';
 import '../../../services/delivery_note_service.dart';
+import '../../../services/sms_reminder_service.dart';
 import '../../../utils/download_helper.dart';
+import '../../../utils/sms_phone.dart';
+import '../../../utils/sms_settings.dart';
+import '../../widgets/dialogs/sms_recipient_dialog.dart';
 
 import 'edit_sale_screen2.dart';
 
@@ -826,6 +830,17 @@ class _SalesScreenState extends State<SalesScreen> {
                                               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                             ),
                                           ),
+                                          if (_canSendSaleReceiptSms)
+                                            ElevatedButton.icon(
+                                              onPressed: () {
+                                                sendSaleReceiptSms(sale, client);
+                                              },
+                                              icon: const Icon(Icons.sms_outlined, size: 18),
+                                              label: Text('sms_send_sale_receipt'.tr),
+                                              style: ElevatedButton.styleFrom(
+                                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                              ),
+                                            ),
                                         ],
                                         ),
                                       ),
@@ -927,6 +942,17 @@ class _SalesScreenState extends State<SalesScreen> {
     );
   }
 
+  bool get _canSendSaleReceiptSms {
+    final role = (_profileController.user['role'] ?? '').toString().toLowerCase();
+    return role == 'owner' ||
+        role == 'manager' ||
+        _profileController.hasPermission('make_sales') ||
+        _profileController.hasPermission('view_sales') ||
+        _profileController.hasPermission('view_sales_own') ||
+        _profileController.hasPermission('share_invoices') ||
+        _profileController.hasPermission('print_invoices');
+  }
+
   Document _saleReceiptPdf(Sale invoice, Client client) {
     return _thermalPrinter.buildSaleReceiptPdfDocument(
       sale: invoice,
@@ -934,6 +960,43 @@ class _SalesScreenState extends State<SalesScreen> {
       business: _businessController.business,
       employeeName: invoice.employeeName,
     );
+  }
+
+  Future<void> sendSaleReceiptSms(Sale sale, Client client) async {
+    if (sale.products.isEmpty) {
+      errorSnackbar('no_products_in_cart'.tr);
+      return;
+    }
+    String? phone;
+    if (client.id.isNotEmpty && isValidSmsPhone(client.phone)) {
+      phone = client.phone;
+    } else {
+      phone = await showSmsPhoneOnlyDialog(
+        context: context,
+        title: 'sms_send_sale_receipt'.tr,
+      );
+      if (phone == null) return;
+    }
+    try {
+      await SmsReminderService().sendBusinessSms(
+        businessId: _businessController.businessId.value,
+        type: 'sale_receipt',
+        phone: phone,
+        clientId: client.id.isNotEmpty ? client.id : null,
+        clientName: client.name.isNotEmpty
+            ? client.name
+            : (sale.clientname.isNotEmpty ? sale.clientname : phone),
+        referenceId: sale.id,
+        amount: (sale.price is num) ? (sale.price as num).toDouble() : 0,
+        payment: (sale.payment is num) ? (sale.payment as num).toDouble() : 0,
+        debt: (sale.debt is num) ? (sale.debt as num).toDouble() : 0,
+        lines: productLinesForSms(sale.products),
+        lang: Get.locale?.languageCode == 'en' ? 'en' : 'sw',
+      );
+      successSnackbar('sms_sent_sale_receipt'.tr);
+    } catch (e) {
+      errorSnackbar(smsFunctionErrorMessage(e));
+    }
   }
 
   Future<void> printInvoice(Sale invoice, Client client) async {

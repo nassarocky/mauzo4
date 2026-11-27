@@ -242,6 +242,76 @@ test("sendBusinessSms purchase receipt includes items, total, and remaining debt
   assert.ok(firestore.logs[0].message.includes("Remaining TZS 2500"));
 });
 
+test("sendBusinessSms sale receipt includes items, total, and remaining debt", async () => {
+  const firestore = createFakeFirestore({
+    "gmanusers/user-1": {
+      role: "owner",
+      business: ["business-1"],
+    },
+    "businesses/business-1": {
+      name: "Duka Bora",
+      mainCurrency: "TZS",
+      smsCredits: 10,
+      smsCreditsUsed: 0,
+      phone: "0765908208",
+    },
+    "clients/business-1/userClients/client-1": {
+      name: "Asha",
+      phone: "0765908208",
+    },
+    "sales/business-1/userSales/s1": {
+      clientname: "Asha",
+      price: 4500,
+      payment: 2000,
+      debt: 2500,
+      products: [
+        { name: "Sugar", quantity: 2, price: 1500 },
+        { name: "Rice", quantity: 1, price: 1500 },
+      ],
+    },
+  });
+  const admin = {
+    firestore: {
+      FieldValue: {
+        serverTimestamp: () => "server-time",
+        increment: (value) => ({ increment: value }),
+      },
+    },
+  };
+  const handlers = createSmsHandlers({
+    firestore,
+    admin,
+    fetchImpl: async () => ({ text: async () => "000 Send Successful" }),
+    secrets: {
+      user: { value: () => "gateway-user" },
+      pwd: { value: () => "gateway-password" },
+      senderId: { value: () => "HesabuMz" },
+    },
+    assertCommissionAdmin: async () => {},
+  });
+
+  const result = await handlers.sendBusinessSms({
+    auth: { uid: "user-1" },
+    data: {
+      businessId: "business-1",
+      type: "sale_receipt",
+      clientId: "client-1",
+      phone: "0765908208",
+      referenceId: "s1",
+      lang: "en",
+    },
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(firestore.logs.length, 1);
+  assert.equal(firestore.logs[0].type, "sale_receipt");
+  assert.match(firestore.logs[0].message, /Sale receipt from Duka Bora for Asha/);
+  assert.ok(firestore.logs[0].message.includes("Sugar x2 TZS 1500 (TZS 3000)"));
+  assert.ok(firestore.logs[0].message.includes("Total TZS 4500"));
+  assert.ok(firestore.logs[0].message.includes("Paid TZS 2000"));
+  assert.ok(firestore.logs[0].message.includes("Remaining TZS 2500"));
+});
+
 test("grantSmsCredits is refused for customer care admins", async () => {
   const firestore = createFakeFirestore({
     "businesses/business-1": { name: "Duka Bora", smsCredits: 1 },

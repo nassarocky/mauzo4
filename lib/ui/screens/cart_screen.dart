@@ -29,8 +29,11 @@ import '../../controllers/product_transfer_controller.dart'; // Added import for
 import 'package:mauzo/services/ledger_service.dart';
 import 'package:mauzo/services/fund_source_service.dart';
 import '../../services/thermal_printer_service.dart';
+import '../../services/sms_reminder_service.dart';
 import '../widgets/printer_selection_dialog.dart';
 import '../../models/sale_model.dart';
+import '../../utils/sms_phone.dart';
+import '../../utils/sms_settings.dart';
 
 class CartScreen extends StatefulWidget {
   final UserData? userData; // Optional user data for flexibility
@@ -1229,15 +1232,32 @@ class _CartScreenState extends State<CartScreen> {
                                                         .tr,
                                                 confirm: 'debt'.tr,
                                                 cancel: 'cancel'.tr,
-                                                onConfirm: () {
+                                                onConfirm: () async {
                                                   setState(() {
                                                     _isLoading = true;
                                                   });
                                                   try {
+                                                    final receiptClient =
+                                                        _cartController.client;
+                                                    final receiptAmount =
+                                                        _cartController
+                                                            .productsPrice;
+                                                    final receiptPayment =
+                                                        _cartController.payment;
+                                                    final receiptDebt =
+                                                        _isDebtAllowed
+                                                            ? _cartController
+                                                                .remaining
+                                                            : 0.0;
+                                                    final receiptLines =
+                                                        List<dynamic>.from(
+                                                      products,
+                                                    );
                                                     successSnackbar(
                                                       'order_created'.tr,
                                                     );
-                                                    addSale(products);
+                                                    final saleId =
+                                                        addSale(products);
 
                                                     if (_cartController
                                                             .client !=
@@ -1290,19 +1310,29 @@ class _CartScreenState extends State<CartScreen> {
                                                       );
                                                     }
 
+                                                    clearCartData();
+                                                    await _autoSendSaleReceiptSms(
+                                                      saleId: saleId,
+                                                      client: receiptClient,
+                                                      products: receiptLines,
+                                                      amount: receiptAmount,
+                                                      payment: receiptPayment,
+                                                      debt: receiptDebt,
+                                                    );
+                                                    if (!mounted) return;
                                                     Navigator.pushNamedAndRemoveUntil(
                                                       context,
                                                       '/home',
                                                       (route) => false,
                                                     );
-
-                                                    clearCartData();
                                                   } catch (e) {
                                                     errorSnackbar(e.toString());
                                                   } finally {
-                                                    setState(() {
-                                                      _isLoading = false;
-                                                    });
+                                                    if (mounted) {
+                                                      setState(() {
+                                                        _isLoading = false;
+                                                      });
+                                                    }
                                                   }
                                                 },
                                                 onCancel: () {
@@ -1329,8 +1359,19 @@ class _CartScreenState extends State<CartScreen> {
                                             _isLoading = true;
                                           });
                                           try {
+                                            final receiptClient =
+                                                _cartController.client;
+                                            final receiptAmount =
+                                                _cartController.productsPrice;
+                                            final receiptPayment =
+                                                _cartController.payment;
+                                            final receiptDebt = _isDebtAllowed
+                                                ? _cartController.remaining
+                                                : 0.0;
+                                            final receiptLines =
+                                                List<dynamic>.from(products);
                                             // create order
-                                            addSale(products);
+                                            final saleId = addSale(products);
 
                                             if (_cartController.client !=
                                                     null &&
@@ -1365,6 +1406,15 @@ class _CartScreenState extends State<CartScreen> {
                                             }
                                             // clear cart
                                             clearCartData();
+                                            await _autoSendSaleReceiptSms(
+                                              saleId: saleId,
+                                              client: receiptClient,
+                                              products: receiptLines,
+                                              amount: receiptAmount,
+                                              payment: receiptPayment,
+                                              debt: receiptDebt,
+                                            );
+                                            if (!mounted) return;
                                             // navigate to home
                                             Navigator.pushNamedAndRemoveUntil(
                                               context,
@@ -1376,9 +1426,11 @@ class _CartScreenState extends State<CartScreen> {
                                           } catch (e) {
                                             errorSnackbar(e.toString());
                                           }
-                                          setState(() {
-                                            _isLoading = false;
-                                          });
+                                          if (mounted) {
+                                            setState(() {
+                                              _isLoading = false;
+                                            });
+                                          }
                                         }
                                       }
                                     },
@@ -1560,11 +1612,11 @@ class _CartScreenState extends State<CartScreen> {
     );
   }
 
-  void addSale(List<dynamic> products) {
+  String? addSale(List<dynamic> products) {
     final String? businessId = _businessController.business['id'];
     if (businessId == null) {
       errorSnackbar('Business ID is null');
-      return;
+      return null;
     }
 
     _flushFundSourceIntoPaymentsBeforePersist();
@@ -1718,6 +1770,49 @@ class _CartScreenState extends State<CartScreen> {
         .catchError((error) {
           errorSnackbar('Failed to create sale: $error');
         });
+    return newSaleRef.id;
+  }
+
+  /// Sends a sale receipt SMS when a selected client already has a phone saved.
+  /// Skips silently when there is no client or no valid phone.
+  Future<void> _autoSendSaleReceiptSms({
+    required String? saleId,
+    required Client? client,
+    required List products,
+    required double amount,
+    required double payment,
+    required double debt,
+  }) async {
+    if (saleId == null ||
+        saleId.isEmpty ||
+        products.isEmpty ||
+        client == null ||
+        client.id.isEmpty ||
+        !isValidSmsPhone(client.phone)) {
+      return;
+    }
+    final businessId = _businessController.businessId.value;
+    if (businessId.isEmpty) return;
+    try {
+      final result = await SmsReminderService().sendBusinessSms(
+        businessId: businessId,
+        type: 'sale_receipt',
+        phone: client.phone,
+        clientId: client.id,
+        clientName: client.name.isNotEmpty ? client.name : client.phone,
+        referenceId: saleId,
+        amount: amount,
+        payment: payment,
+        debt: debt,
+        lines: productLinesForSms(products),
+        lang: Get.locale?.languageCode == 'en' ? 'en' : 'sw',
+      );
+      if (result['success'] == true) {
+        successSnackbar('sms_sent_sale_receipt'.tr);
+      }
+    } catch (e) {
+      errorSnackbar(smsFunctionErrorMessage(e));
+    }
   }
 
   void clearCartData() {
@@ -1936,8 +2031,15 @@ class _CartScreenState extends State<CartScreen> {
         business: _businessController.business,
       );
 
+      final receiptClient = _cartController.client;
+      final receiptAmount = _cartController.productsPrice;
+      final receiptPayment = _cartController.payment;
+      final receiptDebt =
+          _isDebtAllowed ? _cartController.remaining : 0.0;
+      final receiptLines = List<dynamic>.from(products);
+
       // Then save the sale
-      addSale(products);
+      final saleId = addSale(products);
 
       // Handle advance payment
       if (_cartController.client != null &&
@@ -1955,6 +2057,15 @@ class _CartScreenState extends State<CartScreen> {
 
       // Clear cart and navigate
       clearCartData();
+      await _autoSendSaleReceiptSms(
+        saleId: saleId,
+        client: receiptClient,
+        products: receiptLines,
+        amount: receiptAmount,
+        payment: receiptPayment,
+        debt: receiptDebt,
+      );
+      if (!mounted) return;
       Navigator.pushNamedAndRemoveUntil(context, '/home', (route) => false);
       successSnackbar('order_created'.tr);
     } catch (e) {

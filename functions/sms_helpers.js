@@ -379,6 +379,44 @@ function buildInvoiceSms({ clientName, amount, currency, businessName, lines, la
   return `Ankara kutoka ${biz} kwa ${name}: ${items || "bidhaa"}. Jumla ${formatSmsMoney(amount, currency)}.`;
 }
 
+function buildSaleReceiptSms({
+  clientName,
+  amount,
+  currency,
+  businessName,
+  lines,
+  payment,
+  debt,
+  lang = "sw",
+}) {
+  const name = String(clientName || "Mteja").trim() || "Mteja";
+  const biz = String(businessName || "duka").trim() || "duka";
+  const items = normalizeSmsLines(lines)
+    .slice(0, 8)
+    .map((l) => formatInvoiceSmsLine(l, currency))
+    .join(", ");
+  const total = formatSmsMoney(amount, currency);
+  const debtAmt = Number(debt);
+  const paidAmt = Number(payment);
+  let extra = "";
+  if (Number.isFinite(debtAmt) && debtAmt > 0) {
+    const paidLabel = Number.isFinite(paidAmt) ? formatSmsMoney(paidAmt, currency) : "";
+    if (lang === "en") {
+      extra = paidLabel
+        ? ` Paid ${paidLabel}. Remaining ${formatSmsMoney(debtAmt, currency)}.`
+        : ` Remaining ${formatSmsMoney(debtAmt, currency)}.`;
+    } else {
+      extra = paidLabel
+        ? ` Imelipwa ${paidLabel}. Deni ${formatSmsMoney(debtAmt, currency)}.`
+        : ` Deni ${formatSmsMoney(debtAmt, currency)}.`;
+    }
+  }
+  if (lang === "en") {
+    return `Sale receipt from ${biz} for ${name}: ${items || "items"}. Total ${total}.${extra}`;
+  }
+  return `Risiti ya mauzo kutoka ${biz} kwa ${name}: ${items || "bidhaa"}. Jumla ${total}.${extra}`;
+}
+
 function buildPurchaseListSms({ supplierName, businessName, lines, lang = "sw" }) {
   const sup = String(supplierName || "Msambazaji").trim() || "Msambazaji";
   const biz = String(businessName || "duka").trim() || "duka";
@@ -665,6 +703,7 @@ module.exports = {
   defaultDebtReminderTemplate,
   applyDebtReminderTemplate,
   buildInvoiceSms,
+  buildSaleReceiptSms,
   buildPurchaseListSms,
   buildPurchaseReceiptSms,
   buildAdvanceSms,

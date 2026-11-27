@@ -736,6 +736,8 @@ class Languages extends Translations {
       'sms_sent_one': 'Debt reminder SMS sent',
       'sms_sent_invoice': 'Invoice SMS sent',
       'sms_sent_purchase_list': 'Purchase list SMS sent',
+      'sms_send_sale_receipt': 'Send sale receipt SMS',
+      'sms_sent_sale_receipt': 'Sale receipt SMS sent',
       'sms_send_purchase_receipt': 'Send purchase receipt SMS',
       'sms_sent_purchase_receipt': 'Purchase receipt SMS sent',
       'sms_send_purchase_receipt_confirm':
@@ -1609,6 +1611,8 @@ class Languages extends Translations {
       'sms_sent_one': 'SMS ya kukumbusha deni imetumwa',
       'sms_sent_invoice': 'SMS ya ankara imetumwa',
       'sms_sent_purchase_list': 'SMS ya orodha ya manunuzi imetumwa',
+      'sms_send_sale_receipt': 'Tuma risiti ya mauzo kwa SMS',
+      'sms_sent_sale_receipt': 'SMS ya risiti ya mauzo imetumwa',
       'sms_send_purchase_receipt': 'Tuma risiti ya manunuzi kwa SMS',
       'sms_sent_purchase_receipt': 'SMS ya risiti ya manunuzi imetumwa',
       'sms_send_purchase_receipt_confirm':
