@@ -7,6 +7,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../../controllers/business_controller.dart';
 import '../../../controllers/profile_controller.dart';
 import '../../../models/subscription_pricing_model.dart';
+import '../../../utils/azampay_provider.dart';
 import '../../../utils/constants.dart';
 
 class PaymentDialogContent extends StatefulWidget {
@@ -20,7 +21,7 @@ class _PaymentDialogContentState extends State<PaymentDialogContent> {
   final BusinessController _businessController = Get.find();
   final ProfileController _profileController = Get.find();
 
-  String selectedProvider = 'Tigo';
+  String selectedProvider = 'Mpesa';
   String accountNumber = '';
   String selectedPackage = '';
   String selectedDurationSeconds = '';
@@ -29,6 +30,14 @@ class _PaymentDialogContentState extends State<PaymentDialogContent> {
   bool isPricingLoading = true;
   int businessCount = 1;
   SubscriptionPricingModel? pricingModel;
+
+  void _onPhoneChanged(String value) {
+    accountNumber = value;
+    setState(() {
+      // Follow the number's network, but keep an explicit Azampesa choice.
+      selectedProvider = resolveAzamPayProvider(value, selectedProvider);
+    });
+  }
 
   @override
   void initState() {
@@ -108,20 +117,51 @@ class _PaymentDialogContentState extends State<PaymentDialogContent> {
     }).toList();
   }
 
+  String _paymentEmail() {
+    final fromBusiness =
+        (_businessController.business['email'] ?? '').toString().trim();
+    if (fromBusiness.isNotEmpty) return fromBusiness;
+    return (_profileController.user['email'] ?? '').toString().trim();
+  }
+
   Future<void> callCloudPaymentFunction() async {
     setState(() => isLoading = true);
 
     try {
-      final email = _businessController.business['email'];
+      final email = _paymentEmail();
+      final phone = normalizeAzamPayPhone(accountNumber);
+      final provider = resolveAzamPayProvider(phone, selectedProvider);
+      final businessId =
+          (_businessController.businessId.value.isNotEmpty
+                  ? _businessController.businessId.value
+                  : (_businessController.business['id'] ?? '').toString())
+              .trim();
+      if (email.isEmpty) {
+        setState(() => isLoading = false);
+        errorSnackbar(
+          'Business email is missing. Update account email, then try again.',
+        );
+        return;
+      }
+      if (!isValidAzamPayPhone(phone)) {
+        setState(() => isLoading = false);
+        errorSnackbar('Enter a valid phone number, e.g. 0765908208');
+        return;
+      }
+      if (provider != selectedProvider) {
+        setState(() => selectedProvider = provider);
+      }
+
       final response = await http.post(
         Uri.parse('https://us-central1-hesabumauzo.cloudfunctions.net/makePayment'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
-          'phone': accountNumber,
-          'provider': selectedProvider,
+          'phone': phone,
+          'provider': provider,
           'amount': selectedPrice,
           'durationSeconds': selectedDurationSeconds,
           'email': email,
+          if (businessId.isNotEmpty) 'businessId': businessId,
         }),
       );
 
@@ -231,10 +271,10 @@ class _PaymentDialogContentState extends State<PaymentDialogContent> {
                   TextField(
                     decoration: inputDecoration.copyWith(
                       labelText: 'Namba ya Simu',
-                      hintText: 'mfano: 0750123456',
+                      hintText: 'mfano: 0765908208',
                     ),
                     keyboardType: TextInputType.phone,
-                    onChanged: (value) => setState(() => accountNumber = value),
+                    onChanged: _onPhoneChanged,
                   ),
                   const SizedBox(height: 16),
 

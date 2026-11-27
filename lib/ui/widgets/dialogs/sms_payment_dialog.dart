@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 
 import '../../../controllers/business_controller.dart';
 import '../../../models/sms_pack_model.dart';
+import '../../../utils/azampay_provider.dart';
 import '../../../utils/constants.dart';
 
 class SmsPaymentDialogContent extends StatefulWidget {
@@ -21,16 +22,33 @@ class SmsPaymentDialogContent extends StatefulWidget {
 class _SmsPaymentDialogContentState extends State<SmsPaymentDialogContent> {
   final BusinessController _businessController = Get.find();
 
-  String selectedProvider = 'Tigo';
+  String selectedProvider = 'Mpesa';
   String accountNumber = '';
   SmsPack? selectedPack;
   bool isLoading = false;
+
+  void _onPhoneChanged(String value) {
+    accountNumber = value;
+    setState(() {
+      // Follow the number's network, but keep an explicit Azampesa choice.
+      selectedProvider = resolveAzamPayProvider(value, selectedProvider);
+    });
+  }
 
   Future<void> _pay() async {
     final pack = selectedPack;
     if (accountNumber.trim().isEmpty || pack == null) {
       errorSnackbar('sms_fill_payment'.tr);
       return;
+    }
+    final phone = normalizeAzamPayPhone(accountNumber);
+    if (!isValidAzamPayPhone(phone)) {
+      errorSnackbar('Enter a valid phone number, e.g. 0765908208');
+      return;
+    }
+    final provider = resolveAzamPayProvider(phone, selectedProvider);
+    if (provider != selectedProvider) {
+      setState(() => selectedProvider = provider);
     }
     setState(() => isLoading = true);
     try {
@@ -41,8 +59,8 @@ class _SmsPaymentDialogContentState extends State<SmsPaymentDialogContent> {
         ),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
-          'phone': accountNumber.trim(),
-          'provider': selectedProvider,
+          'phone': phone,
+          'provider': provider,
           'amount': pack.price.toString(),
           'email': email,
           'businessId': _businessController.businessId.value,
@@ -128,7 +146,7 @@ class _SmsPaymentDialogContentState extends State<SmsPaymentDialogContent> {
                     hintText: 'mfano: 0765908208',
                   ),
                   keyboardType: TextInputType.phone,
-                  onChanged: (v) => accountNumber = v,
+                  onChanged: _onPhoneChanged,
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<SmsPack>(

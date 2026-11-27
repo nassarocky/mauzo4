@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:http/http.dart' as http;
 import '../../controllers/business_controller.dart';
+import '../../controllers/profile_controller.dart';
+import '../../utils/azampay_provider.dart';
 import '../../utils/constants.dart';
 
 class AccountScreen extends StatefulWidget {
@@ -13,15 +15,29 @@ class AccountScreen extends StatefulWidget {
 }
 
 class _AccountScreenState extends State<AccountScreen> {
-  String selectedProvider = 'Tigo';
+  String selectedProvider = 'Mpesa';
   String accountNumber = '';
   String selectedPackage = '';
   String selectedDurationSeconds = '';
   String selectedPrice = '';
-  final String macAddress = '00:11:22:33:44:55'; // Replace with dynamic if needed
-
-  String? accessToken;
+  bool isLoading = false;
   final BusinessController _businessController = Get.find();
+  final ProfileController _profileController = Get.find();
+
+  void _onPhoneChanged(String value) {
+    accountNumber = value;
+    setState(() {
+      // Follow the number's network, but keep an explicit Azampesa choice.
+      selectedProvider = resolveAzamPayProvider(value, selectedProvider);
+    });
+  }
+
+  String _paymentEmail() {
+    final fromBusiness =
+        (_businessController.business['email'] ?? '').toString().trim();
+    if (fromBusiness.isNotEmpty) return fromBusiness;
+    return (_profileController.user['email'] ?? '').toString().trim();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -55,18 +71,17 @@ class _AccountScreenState extends State<AccountScreen> {
               ),
               const SizedBox(height: 30),
 
-              // Provider
               DropdownButtonFormField<String>(
                 decoration: const InputDecoration(
                   labelText: 'Chagua Mtandao',
                   border: OutlineInputBorder(),
                 ),
                 value: selectedProvider,
-                items: ['Mpesa','Tigo', 'Halopesa', 'Airtel', 'Azampesa']
+                items: ['Mpesa', 'Tigo', 'Halopesa', 'Airtel', 'Azampesa']
                     .map((provider) => DropdownMenuItem(
-                  value: provider,
-                  child: Text(provider),
-                ))
+                          value: provider,
+                          child: Text(provider),
+                        ))
                     .toList(),
                 onChanged: (value) {
                   setState(() {
@@ -76,22 +91,16 @@ class _AccountScreenState extends State<AccountScreen> {
               ),
               const SizedBox(height: 16),
 
-              // Phone Number
               TextField(
                 decoration: const InputDecoration(
-                  labelText: 'Namba ya Simu (mfano: 0750123456)',
+                  labelText: 'Namba ya Simu (mfano: 0765908208)',
                   border: OutlineInputBorder(),
                 ),
                 keyboardType: TextInputType.phone,
-                onChanged: (value) {
-                  setState(() {
-                    accountNumber = value;
-                  });
-                },
+                onChanged: _onPhoneChanged,
               ),
               const SizedBox(height: 16),
 
-              // Package
               DropdownButtonFormField<String>(
                 decoration: const InputDecoration(
                   labelText: 'Chagua Kifurushi',
@@ -133,22 +142,30 @@ class _AccountScreenState extends State<AccountScreen> {
               const SizedBox(height: 30),
 
               ElevatedButton(
-                onPressed: () {
-                  if (accountNumber.isEmpty ||
-                      selectedPrice.isEmpty ||
-                      selectedDurationSeconds.isEmpty) {
-                    errorSnackbar('Tafadhali jaza taarifa zote.');
-                    return;
-                  }
-                  makeCheckoutRequest();
-                },
+                onPressed: isLoading
+                    ? null
+                    : () {
+                        if (accountNumber.isEmpty ||
+                            selectedPrice.isEmpty ||
+                            selectedDurationSeconds.isEmpty) {
+                          errorSnackbar('Tafadhali jaza taarifa zote.');
+                          return;
+                        }
+                        makeCheckoutRequest();
+                      },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: primaryColor,
                   padding:
-                  const EdgeInsets.symmetric(vertical: 14, horizontal: 24),
+                      const EdgeInsets.symmetric(vertical: 14, horizontal: 24),
                   textStyle: const TextStyle(fontSize: 16),
                 ),
-                child: const Text('Nunua Vocha'),
+                child: isLoading
+                    ? const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Nunua Vocha'),
               ),
             ],
           ),
@@ -157,89 +174,59 @@ class _AccountScreenState extends State<AccountScreen> {
     );
   }
 
-  Future<void> generateAccessToken() async {
-    const String baseUrl =
-        'https://authenticator.azampay.co.tz/AppRegistration/GenerateToken';
-
-    final Map<String, String> data = {
-      'appName': 'Hesabu Mauzo',
-      'clientId': '01963395-6a54-7444-b323-5ee39cdc4326',
-      'clientSecret':
-      'U2dqWWORy9Aze/...your_full_secret_here...jNNE=' // replace with full key
-    };
-
-    try {
-      final response = await http.post(
-        Uri.parse(baseUrl),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode(data),
-      );
-
-      if (response.statusCode == 200) {
-        final responseBody = jsonDecode(response.body);
-        accessToken = responseBody['data']['accessToken'];
-        print('Access Token: $accessToken');
-      } else {
-        print('Failed to generate token: ${response.statusCode}');
-      }
-    } catch (error) {
-      print('Error generating token: $error');
-    }
-  }
-
   Future<void> makeCheckoutRequest() async {
-    await generateAccessToken();
-    if (accessToken == null) {
-      print('Token generation failed.');
+    final email = _paymentEmail();
+    final phone = normalizeAzamPayPhone(accountNumber);
+    final provider = resolveAzamPayProvider(phone, selectedProvider);
+    final businessId =
+        (_businessController.businessId.value.isNotEmpty
+                ? _businessController.businessId.value
+                : (_businessController.business['id'] ?? '').toString())
+            .trim();
+
+    if (email.isEmpty) {
+      errorSnackbar(
+        'Business email is missing. Update account email, then try again.',
+      );
       return;
     }
+    if (!isValidAzamPayPhone(phone)) {
+      errorSnackbar('Enter a valid phone number, e.g. 0765908208');
+      return;
+    }
+    if (provider != selectedProvider) {
+      setState(() => selectedProvider = provider);
+    }
 
-    const String baseUrl =
-        'https://checkout.azampay.co.tz/azampay/mno/checkout';
-    String email = _businessController.business['email'];
-    double numberOfDays =
-        (double.parse(selectedDurationSeconds)) / (60 * 60 * 24);
-
-    final Map<String, dynamic> data = {
-      'accountNumber': accountNumber,
-      'amount': selectedPrice,
-      'currency': 'TZS',
-      'externalId': '123',
-      'provider': selectedProvider,
-      'additionalProperties': {
-        'email': email,
-        'numberOfDays': numberOfDays,
-        'source': 'HesabuMauzo',
-      }
-    };
-
-    final headers = {
-      'Content-Type': 'application/json',
-      'Authorization': 'Bearer $accessToken',
-      'X-API-Key': 'none',
-    };
-
+    setState(() => isLoading = true);
     try {
       final response = await http.post(
-        Uri.parse(baseUrl),
-        headers: headers,
-        body: jsonEncode(data),
+        Uri.parse(
+          'https://us-central1-hesabumauzo.cloudfunctions.net/makePayment',
+        ),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'phone': phone,
+          'provider': provider,
+          'amount': selectedPrice,
+          'durationSeconds': selectedDurationSeconds,
+          'email': email,
+          if (businessId.isNotEmpty) 'businessId': businessId,
+        }),
       );
 
-      accessToken = null;
-
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body);
-        print('Checkout Success: ${body['message']}');
-        successSnackbar('Malipo yameanza. Subiri uthibitisho.');
+      final data = jsonDecode(response.body);
+      if (response.statusCode == 200 && data['success'] == true) {
+        successSnackbar('Malipo yameanza. Weka namba ya siri kuthibitisha'.tr);
       } else {
-        print('Checkout failed: ${response.body}');
-        errorSnackbar('Malipo hayakufanikiwa.');
+        errorSnackbar(
+          data['message']?.toString() ?? 'Malipo hayakufanikiwa.',
+        );
       }
     } catch (e) {
-      print('Checkout exception: $e');
       errorSnackbar('Hitilafu wakati wa kutuma malipo.');
-      accessToken = null;
+    } finally {
+      if (mounted) setState(() => isLoading = false);
     }
   }
 }

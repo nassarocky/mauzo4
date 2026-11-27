@@ -567,7 +567,10 @@ $("bizPaymentExtendBtn")?.addEventListener("click", async () => {
   setFeedback("Updating payment…", "info");
   try {
     const adjust = httpsCallable(functions, "adminAdjustSubscriptionDays");
-    const res = await adjust({ email, numberOfDays: days });
+    const payload = { numberOfDays: days };
+    if (dataLoadedDocumentId) payload.businessId = dataLoadedDocumentId;
+    else payload.email = email;
+    const res = await adjust(payload);
     setFeedback(res.data?.message || "OK", "ok");
   } catch (e) {
     setFeedback(e?.message || String(e), "error");

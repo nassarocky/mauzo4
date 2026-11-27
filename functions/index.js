@@ -31,6 +31,15 @@ const { resolvedMaxBusiness, shouldRejectNewBusiness } = require("./business_lim
 const { tierPricesForBusinessCount } = require("./subscription_tiers");
 const { matchesSearch } = require("./admin_search");
 const { isFullAdminRole } = require("./admin_roles");
+const {
+  normalizeAzamPayAccount,
+  buildSubscriptionExternalId,
+  durationSecondsToDays,
+  resolveAzamPayProvider,
+  friendlyAzamPayCheckoutMessage,
+  describeAzamPayCheckoutFailure,
+  azamPayCheckoutWithRetry,
+} = require("./payment_helpers");
 
 const OTP_EXPIRY_MS   = 10 * 60 * 1000; // 10 minutes
 const MAX_OTP_ATTEMPTS = 5;
@@ -972,9 +981,12 @@ exports.makePayment = onRequest(async (req, res) => {
   const allowedOrigins = [
     "https://hesabumauzo.co.tz",
     "https://biashara.hesabumauzo.co.tz",
+    "https://hesabumauzo.web.app",
+    "https://hesabumauzo.firebaseapp.com",
     "http://localhost:5000",
     "http://localhost:8080",
-    "http://localhost:5173"
+    "http://localhost:5173",
+    "http://127.0.0.1:5000",
   ];
   if (origin && allowedOrigins.includes(origin)) {
     res.set("Access-Control-Allow-Origin", origin);
@@ -990,11 +1002,29 @@ exports.makePayment = onRequest(async (req, res) => {
       provider,
       amount,
       durationSeconds,
-      email
-    } = req.body;
+      email,
+      businessId,
+    } = req.body || {};
 
-    if (!phone || !provider || !amount || !durationSeconds || !email) {
-      return res.status(400).json({ success: false, message: "Missing required fields" });
+    const accountNumber = normalizeAzamPayAccount(phone);
+    const payEmail = String(email || "").trim();
+    const payAmount = String(amount || "").trim();
+    const numberOfDays = durationSecondsToDays(durationSeconds);
+    // Auto-detect from phone; ignore client provider for known prefixes so
+    // outdated apps (default Tigo) keep working without an update.
+    const payProvider = resolveAzamPayProvider(accountNumber, provider);
+
+    if (!accountNumber || !payProvider || !payAmount || !Number.isFinite(numberOfDays) || !payEmail) {
+      return res.status(400).json({
+        success: false,
+        message: "Missing required fields (phone, amount, duration, email) or unsupported network",
+      });
+    }
+    if (!/^0[0-9]{9}$/.test(accountNumber)) {
+      return res.status(400).json({
+        success: false,
+        message: "Enter a valid phone number, e.g. 0765908208",
+      });
     }
 
     // === Step 1: Generate Token ===
@@ -1022,44 +1052,60 @@ exports.makePayment = onRequest(async (req, res) => {
     }
 
     // === Step 2: Send Checkout Request ===
-    const numberOfDays = parseFloat(durationSeconds) / (60 * 60 * 24);
-    const checkoutPayload = {
-      accountNumber: phone,
-      amount: amount,
-      currency: "TZS",
-      externalId: "123",
-      provider: provider,
-      additionalProperties: {
-        email: email,
-        numberOfDays: numberOfDays,
-        source: "HesabuMauzo"
-      }
-    };
-
-    const checkoutRes = await fetch("https://checkout.azampay.co.tz/azampay/mno/checkout", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${accessToken}`,
-        "X-API-Key": "none"
-      },
-      body: JSON.stringify(checkoutPayload),
+    // AzamPay intermittently answers "could not be initiated" (messageCode
+    // 1000) for valid requests, so that specific reply is retried.
+    const checkout = await azamPayCheckoutWithRetry({
+      fetchImpl: fetch,
+      accessToken,
+      // Built per attempt: each one needs its own externalId — a fixed id
+      // like "123" makes later checkouts fail.
+      buildPayload: () => ({
+        accountNumber,
+        amount: payAmount,
+        currency: "TZS",
+        externalId: buildSubscriptionExternalId({ email: payEmail }),
+        provider: payProvider,
+        additionalProperties: {
+          email: payEmail,
+          // AzamPay callbacks are more reliable when additional props are strings.
+          numberOfDays: String(numberOfDays),
+          source: "HesabuMauzo",
+          ...(businessId ? { businessId: String(businessId).trim() } : {}),
+        },
+      }),
+      // Record what was sent and how AzamPay answered, so gateway-side
+      // failures can be told apart from bad requests.
+      onAttemptFailed: (attempt) =>
+        console.error(
+          "Checkout failed:",
+          JSON.stringify({
+            attempt: attempt.attempts,
+            ...describeAzamPayCheckoutFailure({
+              payload: attempt.payload,
+              httpStatus: attempt.httpStatus,
+              elapsedMs: attempt.elapsedMs,
+              response: attempt.data,
+            }),
+          })
+        ),
     });
+    const checkoutData = checkout.data;
 
-    const checkoutData = await checkoutRes.json();
-
-    if (checkoutRes.ok && checkoutData.success) {
-      console.log("Checkout success:", checkoutData);
+    if (checkout.ok) {
+      console.log(`Checkout success (attempt ${checkout.attempts}):`, checkoutData);
       return res.status(200).json({
         success: true,
         message: "Payment initiated successfully",
-        transactionId: checkoutData.transactionId
+        transactionId: checkoutData.transactionId,
+        provider: payProvider,
       });
     } else {
-      console.error("Checkout failed:", checkoutData);
       return res.status(400).json({
         success: false,
-        message: checkoutData.message || "Checkout failed"
+        message: friendlyAzamPayCheckoutMessage(checkoutData.message, {
+          phone: accountNumber,
+          provider: payProvider,
+        }),
       });
     }
   } catch (error) {
@@ -1555,21 +1601,45 @@ exports.checkSubscriptionStatusBusiness = onSchedule(
 exports.adminAdjustSubscriptionDays = onCall({ region: "us-central1" }, async (request) => {
   const callerUid = await assertFullCommissionAdmin(request);
   const email = String((request.data || {}).email || "").trim();
+  const businessId = String((request.data || {}).businessId || "").trim();
   const numberOfDays = parseFloat(String((request.data || {}).numberOfDays));
 
-  if (!email || !Number.isFinite(numberOfDays) || numberOfDays === 0) {
-    throw new HttpsError("invalid-argument", "Missing or invalid email or numberOfDays.");
+  if ((!email && !businessId) || !Number.isFinite(numberOfDays) || numberOfDays === 0) {
+    throw new HttpsError(
+      "invalid-argument",
+      "Provide businessId or email, and a non-zero numberOfDays."
+    );
   }
   if (Math.abs(numberOfDays) > 3650) {
     throw new HttpsError("invalid-argument", "numberOfDays must be between -3650 and 3650.");
   }
 
-  const businessesSnapshot = await firestore
-    .collection("businesses")
-    .where("email", "==", email)
-    .get();
-  if (businessesSnapshot.empty) {
-    throw new HttpsError("not-found", `No businesses found with email ${email}`);
+  let businessDocs = [];
+  if (businessId) {
+    const snap = await firestore.collection("businesses").doc(businessId).get();
+    if (!snap.exists) {
+      throw new HttpsError("not-found", `Business ${businessId} not found.`);
+    }
+    businessDocs = [snap];
+  } else {
+    // Prefer exact email, then lowercase — Firestore equality is case-sensitive.
+    let businessesSnapshot = await firestore
+      .collection("businesses")
+      .where("email", "==", email)
+      .get();
+    if (businessesSnapshot.empty && email !== email.toLowerCase()) {
+      businessesSnapshot = await firestore
+        .collection("businesses")
+        .where("email", "==", email.toLowerCase())
+        .get();
+    }
+    if (businessesSnapshot.empty) {
+      throw new HttpsError(
+        "not-found",
+        `No businesses found with email ${email}. Use the business id if the shop email is missing.`
+      );
+    }
+    businessDocs = businessesSnapshot.docs;
   }
 
   const nowTs = admin.firestore.Timestamp.now();
@@ -1578,7 +1648,7 @@ exports.adminAdjustSubscriptionDays = onCall({ region: "us-central1" }, async (r
   const DAY_MS = 24 * 60 * 60 * 1000;
 
   await Promise.all(
-    businessesSnapshot.docs.map((businessDoc) => {
+    businessDocs.map((businessDoc) => {
       const business = businessDoc.data();
 
       if (reduceDays) {
@@ -1612,17 +1682,26 @@ exports.adminAdjustSubscriptionDays = onCall({ region: "us-central1" }, async (r
   );
 
   if (!reduceDays) {
-    await recordReferralPaymentEventsForDocs(businessesSnapshot.docs, nowTs, numberOfDays);
+    try {
+      await recordReferralPaymentEventsForDocs(businessDocs, nowTs, numberOfDays);
+    } catch (referralErr) {
+      // Subscription was already extended — do not fail the admin action for commission logging.
+      console.error(
+        "[adminAdjustSubscriptionDays] referral logging failed",
+        referralErr
+      );
+    }
   }
+  const label = businessId || email;
   console.log(
-    `[adminAdjustSubscriptionDays] caller=${callerUid} email=${email} days=${numberOfDays}`
+    `[adminAdjustSubscriptionDays] caller=${callerUid} target=${label} days=${numberOfDays}`
   );
 
   return {
     success: true,
     message: reduceDays
-      ? `Reduced ${Math.abs(numberOfDays)} day(s) for ${email}`
-      : `Added ${numberOfDays} day(s) for ${email}`,
+      ? `Reduced ${Math.abs(numberOfDays)} day(s) for ${label}`
+      : `Added ${numberOfDays} day(s) for ${label}`,
   };
 });
 
@@ -1801,27 +1880,46 @@ exports.paymentCallbackEmail = onRequest(async (req, res) => {
     return;
   }
 
-  if (!email || !Number.isFinite(numberOfDays)) {
-    console.log("Missing email or numberOfDays");
+  const businessIdFromProps = String(additionalProps.businessId || "").trim();
+
+  if ((!email && !businessIdFromProps) || !Number.isFinite(numberOfDays)) {
+    console.log("Missing email/businessId or numberOfDays");
     res.status(400).send('Missing required fields.');
     return;
   }
 
   try {
-    const snapshot = await firestore
-      .collection('businesses')
-      .where('email', '==', email)
-      .get();
+    let docs = [];
+    if (businessIdFromProps) {
+      const one = await firestore.collection("businesses").doc(businessIdFromProps).get();
+      if (one.exists) docs = [one];
+    }
+    if (docs.length === 0 && email) {
+      let snapshot = await firestore
+        .collection("businesses")
+        .where("email", "==", email)
+        .get();
+      if (snapshot.empty && email !== String(email).toLowerCase()) {
+        snapshot = await firestore
+          .collection("businesses")
+          .where("email", "==", String(email).toLowerCase())
+          .get();
+      }
+      docs = snapshot.docs;
+    }
 
-    if (snapshot.empty) {
-      console.log(`No businesses found with email ${email}.`);
+    if (docs.length === 0) {
+      console.log(`No businesses found for payment callback`, {
+        email,
+        businessIdFromProps,
+      });
       res.status(404).send('No businesses found.');
       return;
     }
 
     const paymentStart = admin.firestore.Timestamp.now();
 
-    const updatePromises = snapshot.docs.map((businessDoc) => {
+    const updatePromises = docs.map((businessDoc) => {
       const business = businessDoc.data();
       const now = paymentStart.toDate();
 
@@ -1853,9 +1951,17 @@ exports.paymentCallbackEmail = onRequest(async (req, res) => {
     });
 
     await Promise.all(updatePromises);
-    await recordReferralPaymentEventsForDocs(snapshot.docs, paymentStart, numberOfDays);
-    console.log(`Updated all businesses with email ${email}.`);
-    res.status(200).send(`Payment processed for ${email}`);
+    try {
+      await recordReferralPaymentEventsForDocs(docs, paymentStart, numberOfDays);
+    } catch (referralErr) {
+      console.error("[paymentCallbackEmail] referral logging failed", referralErr);
+    }
+    console.log(`Updated businesses for payment`, {
+      email,
+      businessIdFromProps,
+      count: docs.length,
+    });
+    res.status(200).send(`Payment processed for ${email || businessIdFromProps}`);
   } catch (error) {
     console.error('Error in paymentCallbackEmail:', error);
     res.status(500).send('Error processing payment.');

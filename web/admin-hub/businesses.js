@@ -238,12 +238,14 @@ async function loadPage({ reset } = { reset: false }) {
 
 async function openPaymentUpdate(b) {
   const email = (b.email || "").trim();
-  if (!email) {
-    setFeedback("This business has no email for payment update.", "error");
+  const businessId = (b.id || "").trim();
+  if (!email && !businessId) {
+    setFeedback("This business has no id/email for payment update.", "error");
     return;
   }
+  const label = email || businessId;
   const raw = prompt(
-    `Add or reduce subscription days for ${email}\nPositive = add days\nNegative = reduce days (e.g. -7)\n\nDays:`
+    `Add or reduce subscription days for ${label}\nPositive = add days\nNegative = reduce days (e.g. -7)\n\nDays:`
   );
   if (raw == null) return;
   const days = parseInt(String(raw).trim(), 10);
@@ -253,14 +255,18 @@ async function openPaymentUpdate(b) {
   }
   if (days < 0) {
     const ok = confirm(
-      `Reduce ${Math.abs(days)} subscription day(s) for "${b.name || email}"?`
+      `Reduce ${Math.abs(days)} subscription day(s) for "${b.name || label}"?`
     );
     if (!ok) return;
   }
   setFeedback(days < 0 ? "Reducing subscription days…" : "Updating payment…", "info");
   try {
     const adjust = httpsCallable(functions, "adminAdjustSubscriptionDays");
-    const res = await adjust({ email, numberOfDays: days });
+    const payload = { numberOfDays: days };
+    // Prefer businessId so shops without email (or mismatched email case) still update.
+    if (businessId) payload.businessId = businessId;
+    else payload.email = email;
+    const res = await adjust(payload);
     setFeedback(res.data?.message || "Payment updated.", "ok");
     await loadPage({ reset: false });
   } catch (e) {

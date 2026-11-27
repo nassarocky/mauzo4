@@ -1,5 +1,12 @@
 const { HttpsError } = require("firebase-functions/v2/https");
 const smsHelpers = require("./sms_helpers");
+const {
+  normalizeAzamPayAccount,
+  resolveAzamPayProvider,
+  friendlyAzamPayCheckoutMessage,
+  describeAzamPayCheckoutFailure,
+  azamPayCheckoutWithRetry,
+} = require("./payment_helpers");
 
 const MAX_REMINDERS_PER_CALL = 50;
 
@@ -639,10 +646,20 @@ function createSmsHandlers({
     }
     try {
       const { phone, provider, amount, email, businessId, packId } = req.body || {};
-      if (!phone || !provider || !amount || !email || !businessId || !packId) {
+      const accountNumber = normalizeAzamPayAccount(phone);
+      // Auto-detect from phone; client provider is ignored for known prefixes.
+      const payProvider = resolveAzamPayProvider(accountNumber, provider);
+
+      if (!accountNumber || !payProvider || !amount || !email || !businessId || !packId) {
         return res.status(400).json({
           success: false,
-          message: "Missing required fields",
+          message: "Missing required fields or unsupported network",
+        });
+      }
+      if (!/^0[0-9]{9}$/.test(accountNumber)) {
+        return res.status(400).json({
+          success: false,
+          message: "Enter a valid phone number, e.g. 0765908208",
         });
       }
 
@@ -682,46 +699,58 @@ function createSmsHandlers({
         return res.status(500).json({ success: false, message: "Invalid token response" });
       }
 
-      const checkoutPayload = {
-        accountNumber: phone,
-        amount: String(expectedPrice),
-        currency: "TZS",
-        externalId: `sms_${businessId}_${Date.now()}`,
-        provider,
-        additionalProperties: {
-          email,
-          productType: "sms",
-          smsCredits: String(pack.credits),
-          businessId,
-          packId: pack.id,
+      // AzamPay intermittently answers "could not be initiated" (messageCode
+      // 1000) for valid requests, so that specific reply is retried.
+      const checkout = await azamPayCheckoutWithRetry({
+        fetchImpl,
+        accessToken,
+        // Built per attempt so each one gets its own externalId.
+        buildPayload: () => ({
+          accountNumber,
           amount: String(expectedPrice),
-          source: "HesabuMauzoSms",
-        },
-      };
-
-      const checkoutRes = await fetchImpl(
-        "https://checkout.azampay.co.tz/azampay/mno/checkout",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${accessToken}`,
-            "X-API-Key": "none",
+          currency: "TZS",
+          externalId: `sms_${businessId}_${Date.now()}`,
+          provider: payProvider,
+          additionalProperties: {
+            email,
+            productType: "sms",
+            smsCredits: String(pack.credits),
+            businessId,
+            packId: pack.id,
+            amount: String(expectedPrice),
+            source: "HesabuMauzoSms",
           },
-          body: JSON.stringify(checkoutPayload),
-        }
-      );
-      const checkoutData = await checkoutRes.json();
-      if (checkoutRes.ok && checkoutData.success) {
+        }),
+        onAttemptFailed: (attempt) =>
+          console.error(
+            "[makeSmsPayment] checkout failed:",
+            JSON.stringify({
+              attempt: attempt.attempts,
+              ...describeAzamPayCheckoutFailure({
+                payload: attempt.payload,
+                httpStatus: attempt.httpStatus,
+                elapsedMs: attempt.elapsedMs,
+                response: attempt.data,
+              }),
+            })
+          ),
+      });
+      const checkoutData = checkout.data;
+      if (checkout.ok) {
+        console.log(`[makeSmsPayment] checkout success (attempt ${checkout.attempts})`);
         return res.status(200).json({
           success: true,
           message: "Payment initiated successfully",
           transactionId: checkoutData.transactionId,
+          provider: payProvider,
         });
       }
       return res.status(400).json({
         success: false,
-        message: checkoutData.message || "Checkout failed",
+        message: friendlyAzamPayCheckoutMessage(checkoutData.message, {
+          phone: accountNumber,
+          provider: payProvider,
+        }),
       });
     } catch (error) {
       console.error("[makeSmsPayment]", error);
